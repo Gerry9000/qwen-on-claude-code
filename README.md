@@ -79,8 +79,15 @@ if you keep the prefix stable (and, for delegation, resume the same session).
 ## Notes
 
 - Models seen on the Token Plan: `qwen3.8-max-preview`, `glm-5.2`,
-  `deepseek-v4-pro`, image (`wan2.7-image`), video (`happyhorse-1.1-t2v`).
+  `deepseek-v4-pro`, image (`wan2.7-image` / `wan2.7-image-pro`), video
+  (`happyhorse-1.1-t2v` / `-i2v` / `-r2v`). **Multimodal is verified working** —
+  image returns a URL synchronously; video is async (submit → poll → `.mp4` URL,
+  ~1 min for a 5s 720p clip).
 - Standalone `cod` (Codex) and OpenCode can also use the Token Plan — Codex via
   a profile/model on the OpenAI-compatible route, OpenCode natively (multi-model
   in one session).
 - Bring your own API key. Nothing here contains credentials.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
