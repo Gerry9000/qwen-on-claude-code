@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# ccq — single entry point for the Qwen Token Plan.
+#
+#   ccq                          interactive Claude Code on qwen (default)
+#   ccq -p "…"  /  --resume …    Claude flags pass straight through
+#   ccq ask [--new|--end] [-s NAME] [--write] [--think N|--no-think] "…"
+#                                resumable delegate: one qwen session per cwd,
+#                                keeps context + prompt caching. Read-only by
+#                                default; thinking on by default (8192, Qwen rec).
+#   ccq image [-o file] "<p>"    text-to-image  (wan2.7-image / wan2.7-image-pro)
+#   ccq video "<p>"              text-to-video  (happyhorse-1.1-t2v), async
+#   ccq help
+#
+# Isolated: runs Claude Code against ~/.config/ccq/claude (skills symlinked,
+# your MCP servers propagated) so it can never poison your global ~/.claude config.
+# Env knobs: CCQ_MODEL, CCQ_SMALL_MODEL, CCQ_THINKING_BUDGET, CCQ_ASK_HEAP_MB,
+#            CCQ_SESSION, QWEN_IMAGE_MODEL, QWEN_IMAGE_SIZE, QWEN_VIDEO_MODEL,
+#            QWEN_VIDEO_RESOLUTION, QWEN_VIDEO_DURATION, QWEN_VIDEO_RATIO
+set -euo pipefail
+
+# Load QWEN_API_KEY (and any other secrets) from an env file if present.
+for _f in "${CCQ_ENV_FILE:-}" "$HOME/.config/ccq/env"; do
+  [[ -n "$_f" && -f "$_f" ]] && { set -a; source "$_f"; set +a; break; }
+done
+: "${QWEN_API_KEY:?ccq: QWEN_API_KEY not set (export it, or put it in ~/.config/ccq/env)}"
+
+BASE="https://token-plan.ap-southeast-1.maas.aliyuncs.com"
+export ANTHROPIC_BASE_URL="$BASE/apps/anthropic"
+export ANTHROPIC_AUTH_TOKEN="$QWEN_API_KEY"
+export ANTHROPIC_MODEL="${CCQ_MODEL:-qwen3.8-max-preview}"
+export ANTHROPIC_SMALL_FAST_MODEL="${CCQ_SMALL_MODEL:-qwen3.6-flash}"
+
+# Isolate Claude Code config so ccq can NEVER persist a qwen model into the
+# user's global ~/.claude/settings.json (which would break real `claude`).
+# Skills are shared via symlink; your MCP servers are propagated so
+# coordination still works from ccq sessions.
+CCQ_CLAUDE_DIR="${CCQ_CLAUDE_DIR:-$HOME/.config/ccq/claude}"
+mkdir -p "$CCQ_CLAUDE_DIR"
+[[ -e "$CCQ_CLAUDE_DIR/skills" ]] || ln -s "$HOME/.claude/skills" "$CCQ_CLAUDE_DIR/skills" 2>/dev/null || true
+python3 - "$HOME/.claude.json" "$CCQ_CLAUDE_DIR/.claude.json" <<'PY' 2>/dev/null || true
+import json, os, sys
+src, dst = sys.argv[1], sys.argv[2]
+try: g = json.load(open(src))
+except Exception: g = {}
+try: d = json.load(open(dst)) if os.path.exists(dst) else {}
+except Exception: d = {}
+if g.get('mcpServers'):
+    d['mcpServers'] = g['mcpServers']
+    json.dump(d, open(dst, 'w'), indent=2)
+PY
+export CLAUDE_CONFIG_DIR="$CCQ_CLAUDE_DIR"
+
+# Reasoning depth: qwen is a thinking model and honors the Anthropic extended-
+# thinking budget. Thinking is ON by default at 8192 tokens — Qwen's own
+# recommended default ("avoids overly verbose reasoning"; set >1024 for effect).
+# Tune with CCQ_THINKING_BUDGET=<tokens>, per-call `ccq ask --think <n>`, or
+# disable with =0 / --no-think.
+_ccq_think="${CCQ_THINKING_BUDGET:-8192}"
+[[ "$_ccq_think" != 0 ]] && export MAX_THINKING_TOKENS="$_ccq_think"
+
+cmd_chat() { exec claude --dangerously-skip-permissions "$@"; }
+
+cmd_ask() {
+  local state_dir key label safe sid_file out reset=0 end=0 write=0
+  # One thread per cwd by default; -s/--session NAME (or CCQ_SESSION) gives you
+  # as many independent, concurrently-resumable threads as you want per cwd.
+  # Read-only by default (safe to fan out widely); --write grants full edit/exec.
+  label="${CCQ_SESSION:-default}"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -s|--session)     label="${2:?-s/--session needs a name}"; shift 2 ;;
+      --new)            reset=1; shift ;;
+      --end)            end=1; shift ;;
+      --write|--rw)     write=1; shift ;;
+      --read-only|--ro) write=0; shift ;;
+      --think)          export MAX_THINKING_TOKENS="${2:?--think needs a token budget}"; shift 2 ;;
+      --no-think)       unset MAX_THINKING_TOKENS; shift ;;
+      *)                break ;;
+    esac
+  done
+  state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/qwen-delegate"; mkdir -p "$state_dir"
+  key="$(printf '%s' "$PWD" | sha1sum | cut -c1-16)"
+  safe="${label//[^A-Za-z0-9._-]/_}"
+  if [[ "$safe" == "default" ]]; then sid_file="$state_dir/$key.session"; else sid_file="$state_dir/$key.$safe.session"; fi
+  (( reset )) && rm -f "$sid_file"
+  if (( end )); then rm -f "$sid_file"; echo "ccq: delegate session '$label' for $PWD forgotten"; return 0; fi
+  local task="$*"; [[ -n "$task" ]] || { echo "usage: ccq ask [--new|--end] [-s NAME] [--write] [--think N|--no-think] <task>" >&2; return 1; }
+  # Delegates are bounded print-mode runs — cap heap well below Claude Code's
+  # large default so an orchestrator can fan out many in parallel without OOM.
+  # Raise with CCQ_ASK_HEAP_MB for a delegate handling very large context.
+  export NODE_OPTIONS="--max-old-space-size=${CCQ_ASK_HEAP_MB:-3072}"
+  # Read-only (plan mode) by default so parallel fan-out can't mutate the tree;
+  # --write grants full edit/exec access for deliberate edit tasks.
+  local -a perm
+  if (( write )); then perm=(--dangerously-skip-permissions); else perm=(--permission-mode plan); fi
+  if [[ -s "$sid_file" ]]; then
+    out="$(command claude "${perm[@]}" -p --output-format json --resume "$(cat "$sid_file")" "$task")" \
+      || { rm -f "$sid_file"; echo "ccq: resume failed; retry with: ccq ask --new \"$task\"" >&2; return 1; }
+  else
+    out="$(command claude "${perm[@]}" -p --output-format json "$task")"
+  fi
+  printf '%s' "$out" | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+sid = d.get('session_id', '')
+if sid: open('$sid_file', 'w').write(sid)
+print(d.get('result', ''))
+"
+}
+
+cmd_image() {
+  local out=""; if [[ "${1:-}" == "-o" ]]; then out="${2:?-o needs a path}"; shift 2; fi
+  local prompt="$*"; [[ -n "$prompt" ]] || { echo "usage: ccq image [-o file.png] <prompt>" >&2; return 1; }
+  local model="${QWEN_IMAGE_MODEL:-wan2.7-image}" size="${QWEN_IMAGE_SIZE:-1024*1024}" body img
+  body="$(python3 -c "import json,sys; print(json.dumps({'model':sys.argv[1],'input':{'messages':[{'role':'user','content':[{'text':sys.argv[2]}]}]},'parameters':{'size':sys.argv[3]}}))" "$model" "$prompt" "$size")"
+  img="$(curl -s --max-time 180 "$BASE/api/v1/services/aigc/multimodal-generation/generation" \
+    -H "Authorization: Bearer $QWEN_API_KEY" -H "content-type: application/json" -d "$body" \
+    | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+if 'output' not in d:
+    sys.stderr.write('ccq image error: %s %s\n' % (d.get('code'), d.get('message'))); sys.exit(1)
+for i in d['output']['choices'][0]['message']['content']:
+    if 'image' in i: print(i['image']); break
+")"
+  echo "$img"
+  [[ -n "$out" ]] && { curl -s -o "$out" "$img" && echo "saved: $out" >&2; }
+}
+
+cmd_video() {
+  local prompt="$*"; [[ -n "$prompt" ]] || { echo "usage: ccq video <prompt>" >&2; return 1; }
+  local model="${QWEN_VIDEO_MODEL:-happyhorse-1.1-t2v}" body task st status
+  body="$(python3 -c "
+import json, os, sys
+p = {'resolution': os.environ.get('QWEN_VIDEO_RESOLUTION','720P'), 'duration': int(os.environ.get('QWEN_VIDEO_DURATION','5'))}
+if os.environ.get('QWEN_VIDEO_RATIO'): p['ratio'] = os.environ['QWEN_VIDEO_RATIO']
+print(json.dumps({'model': sys.argv[1], 'input': {'prompt': sys.argv[2]}, 'parameters': p}))
+" "$model" "$prompt")"
+  task="$(curl -s --max-time 60 "$BASE/api/v1/services/aigc/video-generation/video-synthesis" \
+    -H "Authorization: Bearer $QWEN_API_KEY" -H "content-type: application/json" -H "X-DashScope-Async: enable" -d "$body" \
+    | python3 -c "
+import sys, json
+d = json.load(sys.stdin); t = d.get('output', {}).get('task_id')
+if not t: sys.stderr.write('ccq video submit error: %s %s\n' % (d.get('code'), d.get('message'))); sys.exit(1)
+print(t)
+")"
+  echo "task: $task (polling; renders take a few minutes)..." >&2
+  while :; do
+    sleep 10
+    st="$(curl -s --max-time 30 "$BASE/api/v1/tasks/$task" -H "Authorization: Bearer $QWEN_API_KEY")"
+    status="$(printf '%s' "$st" | python3 -c "import sys,json; print(json.load(sys.stdin).get('output',{}).get('task_status',''))")"
+    echo "  status: $status" >&2
+    case "$status" in
+      SUCCEEDED) printf '%s' "$st" | python3 -c "import sys,json; print(json.load(sys.stdin)['output']['video_url'])"; return 0 ;;
+      FAILED|CANCELED|UNKNOWN) echo "ccq video: $status" >&2; return 1 ;;
+    esac
+  done
+}
+
+case "${1:-}" in
+  ask)            shift; cmd_ask "$@" ;;
+  image)          shift; cmd_image "$@" ;;
+  video)          shift; cmd_video "$@" ;;
+  chat)           shift; cmd_chat "$@" ;;
+  help|-h|--help) sed -n '2,15p' "$0" ;;
+  *)              cmd_chat "$@" ;;
+esac
