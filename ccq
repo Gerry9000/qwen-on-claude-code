@@ -8,7 +8,8 @@
 #                                keeps context + prompt caching. Read-only by
 #                                default; thinking on by default (8192, Qwen rec).
 #   ccq image [-o file] "<p>"    text-to-image  (wan2.7-image / wan2.7-image-pro)
-#   ccq video "<p>"              text-to-video  (happyhorse-1.1-t2v), async
+#   ccq video [--image URL|--ref URL[,URL2]] "<p>"
+#                                text/image/reference-to-video (happyhorse-1.1), async
 #   ccq help
 #
 # Isolated: runs Claude Code against ~/.config/ccq/claude (skills symlinked,
@@ -128,13 +129,31 @@ for i in d['output']['choices'][0]['message']['content']:
 }
 
 cmd_video() {
-  local prompt="$*"; [[ -n "$prompt" ]] || { echo "usage: ccq video <prompt>" >&2; return 1; }
-  local model="${QWEN_VIDEO_MODEL:-happyhorse-1.1-t2v}" body task st status
-  body="$(python3 -c "
+  # --image <url>  -> image-to-video (i2v); --ref <url[,url2]> -> reference-to-video (r2v);
+  # neither -> text-to-video (t2v). Media items are passed as input.media=[{"url":...}].
+  local img="" refs=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --image) img="${2:?--image needs an image URL}"; shift 2 ;;
+      --ref)   refs="${2:?--ref needs URL(s), comma-separated}"; shift 2 ;;
+      *) break ;;
+    esac
+  done
+  local prompt="$*"; [[ -n "$prompt" ]] || { echo "usage: ccq video [--image URL | --ref URL[,URL2]] <prompt>" >&2; return 1; }
+  local model
+  if   [[ -n "$img"  ]]; then model="${QWEN_VIDEO_MODEL:-happyhorse-1.1-i2v}"
+  elif [[ -n "$refs" ]]; then model="${QWEN_VIDEO_MODEL:-happyhorse-1.1-r2v}"
+  else                        model="${QWEN_VIDEO_MODEL:-happyhorse-1.1-t2v}"; fi
+  local body task st status
+  body="$(CCQ_IMG="$img" CCQ_REF="$refs" python3 -c "
 import json, os, sys
+inp = {'prompt': sys.argv[2]}
+img = os.environ.get('CCQ_IMG',''); ref = os.environ.get('CCQ_REF','')
+if img: inp['media'] = [{'url': img}]
+elif ref: inp['media'] = [{'url': u} for u in ref.split(',') if u]
 p = {'resolution': os.environ.get('QWEN_VIDEO_RESOLUTION','720P'), 'duration': int(os.environ.get('QWEN_VIDEO_DURATION','5'))}
 if os.environ.get('QWEN_VIDEO_RATIO'): p['ratio'] = os.environ['QWEN_VIDEO_RATIO']
-print(json.dumps({'model': sys.argv[1], 'input': {'prompt': sys.argv[2]}, 'parameters': p}))
+print(json.dumps({'model': sys.argv[1], 'input': inp, 'parameters': p}))
 " "$model" "$prompt")"
   task="$(curl -s --max-time 60 "$BASE/api/v1/services/aigc/video-generation/video-synthesis" \
     -H "Authorization: Bearer $QWEN_API_KEY" -H "content-type: application/json" -H "X-DashScope-Async: enable" -d "$body" \

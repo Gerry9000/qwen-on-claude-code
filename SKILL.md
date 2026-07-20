@@ -12,14 +12,15 @@ metadata:
 
 ## Models
 
-Text (general + coding):
-- `qwen3.8-max-preview` — default
-- `glm-5.2`
-- `deepseek-v4-pro`
+Text / chat (set with `CCQ_MODEL`):
+- `qwen3.8-max-preview` — default; Qwen3, honors the thinking budget precisely.
+- `qwen3.7-max`, `qwen3.7-plus`, `qwen3.6-flash` — other Qwen3 tiers (also honor the thinking budget; `flash` is the cheapest/fastest).
+- `deepseek-v4-pro` — strong reasoning model; **reasons by default** (emits reasoning content).
+- `glm-5.2` — capable general model; does **not** expose a separate thinking budget (reasons inline / different control — see Reasoning budget).
 
 Multimodal:
 - `wan2.7-image` / `wan2.7-image-pro` — text-to-image
-- `happyhorse-1.1-t2v` / `-i2v` / `-r2v` — video (text / image / reference-to-video)
+- `happyhorse-1.1-t2v` / `-i2v` / `-r2v` — video (text- / image- / reference-to-video)
 
 ## Commands
 
@@ -116,6 +117,8 @@ qwen is a thinking model (Qwen3-style) and honors a thinking-token budget; when 
 
 More thinking = more tokens, latency, and cost — match the budget to the task; it pays off on genuine reasoning and is overhead on mechanical work. (In an interactive `ccq` chat you can also say "think hard" / "ultrathink" and Claude Code maps that to the budget.)
 
+**Per-model reasoning support** (measured): the thinking-budget control (`MAX_THINKING_TOKENS` / `thinking_budget`) is honored **precisely by the Qwen3 models** (`qwen3.8-max-preview`, `qwen3.7-max`, `qwen3.7-plus`, `qwen3.6-flash`). **`deepseek-v4-pro`** reasons **by default** (emits reasoning content) but doesn't map cleanly to the budget. **`glm-5.2`** does **not** produce a separate reasoning trace via the budget (it reasons inline). So the budget knob above applies mainly when `CCQ_MODEL` is a Qwen3 model.
+
 ## Running many delegates in parallel (orchestrators)
 
 `ccq ask` is a plain shell process, **not** a native Agent/Task subagent — so the harness's subagent-count limits don't apply to it. The real ceiling is **RAM**: each delegate is a Claude Code process capped at **3 GB heap** (`CCQ_ASK_HEAP_MB`, default 3072).
@@ -153,12 +156,12 @@ Image and video are plain REST calls (not chat models); `ccq image` / `ccq video
 - **Size** (`QWEN_IMAGE_SIZE`, default `1024*1024`): any `W*H` whose **total pixels are 589,824–16,777,216** — i.e. ~`768*768` up to ~`4096*4096`, any aspect ratio in that range (e.g. `1024*1024`, `1280*720`, `720*1280`, `1536*1024`).
 - Synchronous; the returned URL **expires**, so pass `-o <file>` to save it.
 
-**Video — `ccq video "<prompt>"`** (`happyhorse-1.1-t2v`; variants `-i2v`, `-r2v`):
+**Video — `ccq video [--image URL | --ref URL[,URL2]] "<prompt>"`** (`happyhorse-1.1`, all three modes wired):
+- **Modes:** `ccq video "<p>"` → **text-to-video** (t2v). `ccq video --image <url> "<p>"` → **image-to-video** (i2v; the image is the first frame). `ccq video --ref <url[,url2]> "<p>"` → **reference-to-video** (r2v). The right `-t2v`/`-i2v`/`-r2v` model is picked automatically; image inputs are passed as `input.media=[{"url": …}]` (must be a reachable URL, not a local path).
 - **Resolution** (`QWEN_VIDEO_RESOLUTION`, default `720P`): **`720P` or `1080P`**.
 - **Duration** (`QWEN_VIDEO_DURATION`, default `5`): **3–15 seconds**.
 - **Ratio** (`QWEN_VIDEO_RATIO`, optional): e.g. `16:9`, `9:16`, `1:1`.
 - **Async & billable:** submit → poll → `.mp4` URL (~1 min for a 5s 720p clip). Don't fire speculatively.
-- **Variants:** `-t2v` = text→video (`input.prompt`); `-i2v` = image→video (needs an input image via `img_url`); `-r2v` = reference→video (needs reference image(s)). `ccq video` uses **t2v** — for `i2v`/`r2v`, call the video-synthesis endpoint directly with the image parameter.
 - Note: the endpoint does **not strictly validate** resolution/duration (it silently accepts out-of-range values), so stick to the ranges above.
 
 **Reminder:** `ccq` only overrides the model backend via env — your Claude/Codex auth and `~/.claude` config are untouched.

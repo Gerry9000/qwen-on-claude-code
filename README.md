@@ -78,15 +78,19 @@ if you keep the prefix stable (and, for delegation, resume the same session).
 
 ## Notes
 
-- Models seen on the Token Plan: `qwen3.8-max-preview`, `glm-5.2`,
-  `deepseek-v4-pro`, image (`wan2.7-image` / `wan2.7-image-pro`), video
-  (`happyhorse-1.1-t2v` / `-i2v` / `-r2v`). **Multimodal is verified working.**
+- Models on the Token Plan: text — `qwen3.8-max-preview` (default), `qwen3.7-max`,
+  `qwen3.7-plus`, `qwen3.6-flash` (Qwen3, honor the thinking budget), `deepseek-v4-pro`
+  (reasons by default), `glm-5.2` (no separate thinking budget); image —
+  `wan2.7-image` / `-pro`; video — `happyhorse-1.1-t2v` / `-i2v` / `-r2v`.
+  **Multimodal is verified working end-to-end** (incl. i2v):
   - **Image:** synchronous, returns a URL. Size = any `W*H` with total pixels
     **589,824–16,777,216** (~`768*768` to `4096*4096`, any ratio); default `1024*1024`.
   - **Video:** async (submit → poll → `.mp4` URL, ~1 min for a 5s 720p clip).
-    Resolution **`720P` or `1080P`**, duration **3–15s** (default 5), optional ratio
-    (`16:9`/`9:16`/`1:1`). `-i2v` needs an input image (`img_url`); `-r2v` needs
-    reference image(s). No "effort" knob — quality = model variant + resolution.
+    `ccq video "<p>"` = text→video; `ccq video --image <url> "<p>"` = image→video;
+    `ccq video --ref <url[,url2]> "<p>"` = reference→video (image inputs go as
+    `input.media=[{"url": …}]`, must be a URL). Resolution **`720P`/`1080P`**,
+    duration **3–15s** (default 5), optional ratio. No "effort" knob — quality =
+    model variant + resolution.
   - See `SKILL.md` for the full parameter reference.
 - Standalone `cod` (Codex) and OpenCode can also use the Token Plan — Codex via
   a profile/model on the OpenAI-compatible route, OpenCode natively (multi-model
