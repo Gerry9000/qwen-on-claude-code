@@ -80,9 +80,14 @@ if you keep the prefix stable (and, for delegation, resume the same session).
 
 - Models seen on the Token Plan: `qwen3.8-max-preview`, `glm-5.2`,
   `deepseek-v4-pro`, image (`wan2.7-image` / `wan2.7-image-pro`), video
-  (`happyhorse-1.1-t2v` / `-i2v` / `-r2v`). **Multimodal is verified working** —
-  image returns a URL synchronously; video is async (submit → poll → `.mp4` URL,
-  ~1 min for a 5s 720p clip).
+  (`happyhorse-1.1-t2v` / `-i2v` / `-r2v`). **Multimodal is verified working.**
+  - **Image:** synchronous, returns a URL. Size = any `W*H` with total pixels
+    **589,824–16,777,216** (~`768*768` to `4096*4096`, any ratio); default `1024*1024`.
+  - **Video:** async (submit → poll → `.mp4` URL, ~1 min for a 5s 720p clip).
+    Resolution **`720P` or `1080P`**, duration **3–15s** (default 5), optional ratio
+    (`16:9`/`9:16`/`1:1`). `-i2v` needs an input image (`img_url`); `-r2v` needs
+    reference image(s). No "effort" knob — quality = model variant + resolution.
+  - See `SKILL.md` for the full parameter reference.
 - Standalone `cod` (Codex) and OpenCode can also use the Token Plan — Codex via
   a profile/model on the OpenAI-compatible route, OpenCode natively (multi-model
   in one session).

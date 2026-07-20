@@ -145,9 +145,20 @@ A `ccq` session is a full Claude Code agent, so it can shell out to launch other
 
 `ccq` propagates your `~/.claude.json` MCP servers into the isolated config, so **HTTP/token-based MCP servers keep working** under the Qwen backend (e.g. a coordination/messaging MCP). Only **claude.ai-login connectors** are unavailable, because the env auth takes precedence over the claude.ai login.
 
-## Multimodal gotchas
+## Multimodal: image & video (parameters)
 
-- **Image:** the returned image **URL expires** — pass `-o <file>` to save it locally. Use `QWEN_IMAGE_MODEL=wan2.7-image-pro` when you want the higher-quality variant.
-- **Video:** generation is **async and billable**; `ccq video` prints a URL to poll/retrieve, not an inline result.
+Image and video are plain REST calls (not chat models); `ccq image` / `ccq video` wrap them. Both are verified working. There is **no "effort" knob** — quality is set by the model variant and the size/resolution.
+
+**Image — `ccq image [-o file] "<prompt>"`** (`wan2.7-image`; `QWEN_IMAGE_MODEL=wan2.7-image-pro` for higher quality):
+- **Size** (`QWEN_IMAGE_SIZE`, default `1024*1024`): any `W*H` whose **total pixels are 589,824–16,777,216** — i.e. ~`768*768` up to ~`4096*4096`, any aspect ratio in that range (e.g. `1024*1024`, `1280*720`, `720*1280`, `1536*1024`).
+- Synchronous; the returned URL **expires**, so pass `-o <file>` to save it.
+
+**Video — `ccq video "<prompt>"`** (`happyhorse-1.1-t2v`; variants `-i2v`, `-r2v`):
+- **Resolution** (`QWEN_VIDEO_RESOLUTION`, default `720P`): **`720P` or `1080P`**.
+- **Duration** (`QWEN_VIDEO_DURATION`, default `5`): **3–15 seconds**.
+- **Ratio** (`QWEN_VIDEO_RATIO`, optional): e.g. `16:9`, `9:16`, `1:1`.
+- **Async & billable:** submit → poll → `.mp4` URL (~1 min for a 5s 720p clip). Don't fire speculatively.
+- **Variants:** `-t2v` = text→video (`input.prompt`); `-i2v` = image→video (needs an input image via `img_url`); `-r2v` = reference→video (needs reference image(s)). `ccq video` uses **t2v** — for `i2v`/`r2v`, call the video-synthesis endpoint directly with the image parameter.
+- Note: the endpoint does **not strictly validate** resolution/duration (it silently accepts out-of-range values), so stick to the ranges above.
 
 **Reminder:** `ccq` only overrides the model backend via env — your Claude/Codex auth and `~/.claude` config are untouched.
